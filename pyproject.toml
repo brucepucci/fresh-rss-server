@@ -1,0 +1,14 @@
+[project]
+name = "freshrss-server"
+version = "0.1.0"
+description = "A local FreshRSS CLI for Podman"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+freshrss = "freshrss_server.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
