@@ -1,0 +1,1 @@
+0 * * * * . /var/www/FreshRSS/Docker/env.txt; /bin/sh /usr/local/bin/freshrss-refresh >/proc/1/fd/1 2>/proc/1/fd/2

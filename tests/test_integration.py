@@ -14,7 +14,7 @@ import unittest
 from uuid import uuid4
 from xml.etree import ElementTree
 
-from freshrss_server.cli import IMAGE
+from freshrss_server.cli import IMAGE, install_refresh_job
 
 
 ACCOUNT = "integrationtest"
@@ -74,6 +74,7 @@ class FreshRssIntegrationTests(unittest.TestCase):
         # Keep the real installed CLI, but route its Podman exec calls only to
         # the disposable container. Reject every other Podman call in this PATH.
         shim = cls.directory / "podman"
+        host_config_home = os.environ.get("XDG_CONFIG_HOME")
         shim.write_text(f"""#!{sys.executable}
 import os
 import sys
@@ -84,10 +85,19 @@ prefix = ['exec', *interactive, '--user', 'www-data', '--workdir', '/var/www/Fre
 if args[:len(prefix) + 1] != [*prefix, 'freshrss']:
     sys.exit('Integration shim refused a Podman command outside the test container.')
 args[len(prefix)] = {cls.container!r}
+host_config_home = {host_config_home!r}
+if host_config_home is None:
+    os.environ.pop('XDG_CONFIG_HOME', None)
+else:
+    os.environ['XDG_CONFIG_HOME'] = host_config_home
 os.execv({cls.podman!r}, [{cls.podman!r}, *args])
 """)
         shim.chmod(0o700)
-        cls.env = {**os.environ, "PATH": f"{cls.directory}{os.pathsep}{os.environ['PATH']}"}
+        journal = cls.directory / "systemd-cat"
+        journal.write_text("#!/bin/sh\nexit 1\n")  # Do not emit test CLI outcomes to the host journal.
+        journal.chmod(0o700)
+        cls.env = {**os.environ, "PATH": f"{cls.directory}{os.pathsep}{os.environ['PATH']}",
+                   "XDG_CONFIG_HOME": str(cls.directory / "config")}
 
     def cli(self, *args, stdin=None, check=True):
         return run(CLI, *args, stdin=stdin, env=self.env, check=check)
@@ -143,6 +153,49 @@ os.execv({cls.podman!r}, [{cls.podman!r}, *args])
     def snapshot_settings(self, path):
         self.cli("backup-settings", path)
         return json.loads(path.read_text())
+
+    def test_scheduled_refresh_reports_success_and_failure_to_container_logs(self):
+        # Run the image entrypoint but invoke the resulting cron command ourselves,
+        # so there is no wait for the next minute and no race with the real daemon.
+        name = f"{self.container}-cron"
+        self.addCleanup(run, self.podman, "rm", "--force", "--ignore", "--volumes", name)
+        marker = "/tmp/freshrss-cron-test-ready"
+        run(self.podman, "create", "--pull=never", "--network=none", "--name", name,
+            "--env", "CRON_MIN=4,24,44", IMAGE,
+            "/bin/sh", "-c", f"touch {marker} && exec sleep infinity")
+        install_refresh_job(name)
+        run(self.podman, "start", name)
+        deadline = time.monotonic() + 20
+        while run(self.podman, "exec", name, "test", "-f", marker, check=False).returncode:
+            if time.monotonic() >= deadline:
+                logs = run(self.podman, "logs", name)
+                self.fail(logs.stdout + logs.stderr)
+            time.sleep(0.2)
+        cron_line = run(self.podman, "exec", name, "crontab", "-l").stdout.strip()
+        minute, hour, day, month, weekday, command = cron_line.split(maxsplit=5)
+        self.assertEqual((minute, hour, day, month, weekday), ("4,24,44", "*", "*", "*", "*"))
+
+        for code in (0, 23):
+            fixture = f'<?php echo "private feed detail\\n"; exit({code});'
+            run(self.podman, "exec", name, "sh", "-c",
+                'printf "%s\\n" "$1" > /var/www/FreshRSS/app/actualize_script.php', "fixture", fixture)
+            result = run(self.podman, "exec", name, "sh", "-c", command, check=False)
+            self.assertEqual(result.returncode, code, result.stderr)
+
+        deadline = time.monotonic() + 5
+        while True:
+            logs = run(self.podman, "logs", name)
+            output = logs.stdout + logs.stderr
+            records = [line for line in output.splitlines() if line.startswith("event=refresh.")]
+            if len(records) >= 2 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+        self.assertEqual(len(records), 2, output)
+        self.assertRegex(output, r"event=refresh\.completed source=cron duration_ms=\d+ exit_code=0\b")
+        self.assertRegex(output, r"event=refresh\.failed source=cron duration_ms=\d+ exit_code=23\b")
+        self.assertNotIn("private feed detail", output)
+        private_log = run(self.podman, "exec", name, "head", "-1", "/var/log/freshrss-refresh.log")
+        self.assertEqual(private_log.stdout.strip(), "private feed detail")
 
     def test_settings_restore_checks_account_and_round_trips(self):
         before = self.directory / "account settings.json"
