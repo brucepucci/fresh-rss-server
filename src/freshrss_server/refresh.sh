@@ -12,5 +12,5 @@ if [ "$exit_code" -ne 0 ]; then
     outcome=failed
     exec >&2
 fi
-printf 'event=refresh.%s source=cron duration_ms=%s exit_code=%s\n' "$outcome" "$duration_ms" "$exit_code"
+printf 'event=refresh.%s service=freshrss source=cron duration_ms=%s exit_code=%s\n' "$outcome" "$duration_ms" "$exit_code"
 exit "$exit_code"

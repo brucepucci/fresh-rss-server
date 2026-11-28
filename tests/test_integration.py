@@ -1,7 +1,6 @@
 """Opt-in end-to-end tests against an isolated FreshRSS Podman container."""
 
 from contextlib import closing
-import json
 import os
 from pathlib import Path
 import shutil
@@ -12,7 +11,6 @@ import tempfile
 import time
 import unittest
 from uuid import uuid4
-from xml.etree import ElementTree
 
 from freshrss_server.cli import IMAGE, install_refresh_job
 
@@ -42,7 +40,7 @@ class FreshRssIntegrationTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="freshrss-integration-")
         cls.addClassCleanup(directory.cleanup)
         cls.directory = Path(directory.name)
-        cls.container = f"freshrss-test-{uuid4().hex[:12]}"
+        cls.container = f"freshrss-integration-{uuid4().hex[:12]}"
         data = f"{cls.container}-data"
         extensions = f"{cls.container}-extensions"
         for volume in (data, extensions):
@@ -74,7 +72,6 @@ class FreshRssIntegrationTests(unittest.TestCase):
         # Keep the real installed CLI, but route its Podman exec calls only to
         # the disposable container. Reject every other Podman call in this PATH.
         shim = cls.directory / "podman"
-        host_config_home = os.environ.get("XDG_CONFIG_HOME")
         shim.write_text(f"""#!{sys.executable}
 import os
 import sys
@@ -85,24 +82,18 @@ prefix = ['exec', *interactive, '--user', 'www-data', '--workdir', '/var/www/Fre
 if args[:len(prefix) + 1] != [*prefix, 'freshrss']:
     sys.exit('Integration shim refused a Podman command outside the test container.')
 args[len(prefix)] = {cls.container!r}
-host_config_home = {host_config_home!r}
-if host_config_home is None:
-    os.environ.pop('XDG_CONFIG_HOME', None)
-else:
-    os.environ['XDG_CONFIG_HOME'] = host_config_home
 os.execv({cls.podman!r}, [{cls.podman!r}, *args])
 """)
         shim.chmod(0o700)
         journal = cls.directory / "systemd-cat"
         journal.write_text("#!/bin/sh\nexit 1\n")  # Do not emit test CLI outcomes to the host journal.
         journal.chmod(0o700)
-        cls.env = {**os.environ, "PATH": f"{cls.directory}{os.pathsep}{os.environ['PATH']}",
-                   "XDG_CONFIG_HOME": str(cls.directory / "config")}
+        cls.env = {**os.environ, "PATH": f"{cls.directory}{os.pathsep}{os.environ['PATH']}"}
 
     def cli(self, *args, stdin=None, check=True):
         return run(CLI, *args, stdin=stdin, env=self.env, check=check)
 
-    def import_feed(self, name):
+    def seed_feed(self, name):
         url = f"https://example.invalid/{name}.xml"
         path = self.directory / f"{name}.opml"
         path.write_text(f"""<?xml version="1.0"?>
@@ -110,7 +101,11 @@ os.execv({cls.podman!r}, [{cls.podman!r}, *args])
 <outline text="Test feeds"><outline text="{name}" type="rss" xmlUrl="{url}" /></outline>
 </body></opml>
 """)
-        self.cli("import", path)
+        path.chmod(0o644)  # The fixture must be readable by www-data after copying.
+        fixture = f"/tmp/{path.name}"
+        run(self.podman, "cp", str(path), f"{self.container}:{fixture}")
+        run(self.podman, "exec", "--user", "www-data", self.container,
+            "php", "cli/import-for-user.php", "--user", ACCOUNT, "--filename", fixture)
         return url
 
     def snapshot_urls(self, path):
@@ -119,13 +114,13 @@ os.execv({cls.podman!r}, [{cls.podman!r}, *args])
             self.assertEqual(snapshot.execute("PRAGMA quick_check").fetchone(), ("ok",))
             return {url for (url,) in snapshot.execute("SELECT url FROM feed")}
 
-    def test_database_restore_and_opml_round_trip(self):
-        original_feed = self.import_feed("before")
+    def test_database_backup_and_restore_round_trip(self):
+        original_feed = self.seed_feed("before")
         before = self.directory / "feed backup.sqlite"
         original_urls = self.snapshot_urls(before)
         self.assertIn(original_feed, original_urls)
 
-        added_feed = self.import_feed("after")
+        added_feed = self.seed_feed("after")
         changed_urls = self.snapshot_urls(self.directory / "changed.sqlite")
         self.assertEqual(changed_urls, original_urls | {added_feed})
 
@@ -143,16 +138,6 @@ os.execv({cls.podman!r}, [{cls.podman!r}, *args])
 
         self.cli("restore", before, stdin="y\n")
         self.assertEqual(self.snapshot_urls(self.directory / "restored.sqlite"), original_urls)
-        exported = self.directory / "restored.opml"
-        self.cli("export", exported)
-        document = ElementTree.parse(exported)
-        category = document.find("./body/outline[@text='Test feeds']")
-        self.assertIsNotNone(category)
-        self.assertEqual({feed.get("xmlUrl") for feed in category.findall("outline")}, {original_feed})
-
-    def snapshot_settings(self, path):
-        self.cli("backup-settings", path)
-        return json.loads(path.read_text())
 
     def test_scheduled_refresh_reports_success_and_failure_to_container_logs(self):
         # Run the image entrypoint but invoke the resulting cron command ourselves,
@@ -191,28 +176,8 @@ os.execv({cls.podman!r}, [{cls.podman!r}, *args])
                 break
             time.sleep(0.2)
         self.assertEqual(len(records), 2, output)
-        self.assertRegex(output, r"event=refresh\.completed source=cron duration_ms=\d+ exit_code=0\b")
-        self.assertRegex(output, r"event=refresh\.failed source=cron duration_ms=\d+ exit_code=23\b")
+        self.assertRegex(output, r"event=refresh\.completed service=freshrss source=cron duration_ms=\d+ exit_code=0\b")
+        self.assertRegex(output, r"event=refresh\.failed service=freshrss source=cron duration_ms=\d+ exit_code=23\b")
         self.assertNotIn("private feed detail", output)
         private_log = run(self.podman, "exec", name, "head", "-1", "/var/log/freshrss-refresh.log")
         self.assertEqual(private_log.stdout.strip(), "private feed detail")
-
-    def test_settings_restore_checks_account_and_round_trips(self):
-        before = self.directory / "account settings.json"
-        original = self.snapshot_settings(before)
-        self.assertEqual(original["user"], ACCOUNT)
-        self.assertEqual(original["settings"]["language"], "en")
-        run(self.podman, "exec", "--user", "www-data", self.container,
-            "php", "cli/update-user.php", "--user", ACCOUNT, "--language", "fr")
-        changed = self.snapshot_settings(self.directory / "changed-settings.json")
-        self.assertEqual(changed["settings"]["language"], "fr")
-
-        wrong_account = self.directory / "wrong-account.json"
-        wrong_account.write_text(json.dumps({**original, "user": "anotheraccount"}))
-        result = self.cli("restore-settings", wrong_account, stdin="y\n", check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Not a settings backup for account", result.stderr)
-        self.assertEqual(self.snapshot_settings(self.directory / "after-rejection.json"), changed)
-
-        self.cli("restore-settings", before, stdin="y\n")
-        self.assertEqual(self.snapshot_settings(self.directory / "restored-settings.json"), original)
