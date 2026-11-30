@@ -10,6 +10,8 @@ Run one personal [FreshRSS](https://github.com/FreshRSS/FreshRSS) server with SQ
 
 ## Quick start
 
+On a Mac, see [Run FreshRSS on macOS](docs/macos.md) for Podman setup and optional start at login.
+
 On a Linux host with [uv](https://docs.astral.sh/uv/) and Podman, run these commands from the checkout as your regular user, **without `sudo`**. Use the same account for subsequent CLI commands and host timers.
 
 ```sh

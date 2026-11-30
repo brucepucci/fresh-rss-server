@@ -1,6 +1,6 @@
 # Operating FreshRSS
 
-Run Podman and the CLI as the same regular Linux user, without `sudo`. The following are host operations; the CLI doesn't install timers, configure remote access, or manage log retention.
+Run Podman and the CLI as the same regular user, without `sudo`. For Mac setup and start at login, see the [macOS guide](macos.md). The following are host operations; the CLI doesn't install timers, configure remote access, or manage log retention.
 
 ## Full backup and recovery
 
@@ -128,8 +128,23 @@ The service writes timestamped SQLite files in `WorkingDirectory`. The timer doe
 
 ## Remote access and RSS clients
 
-The server binds only to `127.0.0.1`; changing `--port` doesn't make it accessible on the LAN or tailnet. For another tailnet device, use a host-managed [Tailscale Serve](https://tailscale.com/kb/1312/serve) HTTPS endpoint that proxies the loopback URL. Don't use Funnel or disable FreshRSS login. Verify access from a tailnet device before setting up the reader.
+The server binds only to `127.0.0.1`. Run [Tailscale Serve](https://tailscale.com/kb/1312/serve) on the host (on a Mac, outside the Podman VM). Keep FreshRSS login enabled and anonymous access disabled. Don't use Funnel. Tailnet policy determines which devices can connect; FreshRSS still authenticates readers.
 
-1. In the FreshRSS browser UI, enable **Allow API access** under **Authentication**. In **Profile**, set a separate API password for the account you use in your reader.
-2. Add a FreshRSS or Google Reader sync account in the reader. Use the reachable HTTPS base URL for a *server URL*, or add `/api/greader.php` for a Google Reader API endpoint. For a Fever-only reader, use `/api/fever.php` instead. `http://127.0.0.1:8080` only works for a reader on the host itself.
-3. Use your FreshRSS username and API password. If the reader can't sync, check the advertised API endpoint from **Profile**. See the [FreshRSS mobile access guide](https://freshrss.github.io/FreshRSS/en/users/06_Mobile_access.html).
+Check `tailscale serve status` and `tailscale funnel status` first. If the node's root HTTPS route is free or already belongs to FreshRSS, point it at the local URL from `freshrss status` (substitute your port):
+
+```sh
+tailscale serve --bg --https=443 http://127.0.0.1:8080
+tailscale serve status
+```
+
+Confirm the result says **tailnet only**. Don't replace another service's route or reset all Serve routes. If you later add a reverse proxy for other services, manage its routing on the host, not through the FreshRSS CLI.
+
+1. In FreshRSS, enable **Allow API access** under **Authentication**. In **Profile**, set a separate API password. If Profile advertises a loopback URL, set FreshRSS's base URL to the Serve HTTPS URL, substituting the one printed by Serve:
+
+   ```sh
+   podman exec --user www-data --workdir /var/www/FreshRSS freshrss \
+     php cli/reconfigure.php --base-url='https://your-node.your-tailnet.ts.net'
+   ```
+
+2. From a different tailnet device, open the HTTPS URL and confirm FreshRSS asks you to log in. In the reader, add a FreshRSS or Google Reader sync account. Use that HTTPS base URL for a *server URL*, append `/api/greader.php` for a Google Reader API endpoint, or use `/api/fever.php` for a Fever-only reader.
+3. Use your FreshRSS username and **API password**, not your web password. Sync and verify a read/unread change between the browser and reader. See the [FreshRSS mobile access guide](https://freshrss.github.io/FreshRSS/en/users/06_Mobile_access.html).
