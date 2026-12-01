@@ -43,7 +43,7 @@ After all commands succeed, run `uv run freshrss start` with the saved port and 
 
 ### Logs
 
-Start with `podman logs --since 2h --tail 100 freshrss`. If the container uses journald, you can filter its output there:
+On a Mac, see the [log command table](macos.md#logs) for the VM journal, container files, and macOS logs. On Linux, start with `podman logs --since 2h --tail 100 freshrss`. If the container uses journald, you can filter its output there:
 
 ```sh
 journalctl CONTAINER_NAME=freshrss --since today

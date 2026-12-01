@@ -121,13 +121,26 @@ Check `~/Library/Logs/freshrss-backup.log` for `backup.completed` and look for a
 
 These snapshots contain feeds, articles, and read state for the default account. They do not include account settings or extensions. Manage retention and off-host copies yourself, and use a [full-volume backup](operations.md#full-backup-and-recovery) before upgrading. To disable the schedule, `launchctl bootout "gui/$(id -u)/io.freshrss-server.backup"` and remove `~/Library/LaunchAgents/io.freshrss-server.backup.plist`; keep the backup files.
 
-## Logs and tailnet access
+## Logs
 
-```sh
-podman logs --since 24h --tail 100 freshrss
-podman inspect --format '{{.HostConfig.LogConfig.Type}}' freshrss
-```
+Run these commands from your Mac terminal; you don't need to enter the VM or container interactively. The journal filters assume the container uses `journald`. Check with `podman inspect --format '{{.HostConfig.LogConfig.Type}}' freshrss`; start with `podman logs` if you use a different driver.
 
-Scheduled refresh and web logs are in the container log. Manual CLI outcomes print to stderr on macOS; the login job writes to `~/Library/Logs/freshrss-start.log`. If your Podman log driver is `journald`, retention is set inside the VM and shared with its other services. Use `podman machine ssh podman-machine-default 'journalctl --disk-usage'` to check usage. Configure limits in the VM, not in FreshRSS.
+| Where | Log category | Command |
+| --- | --- | --- |
+| Podman VM | All container output | `podman logs --since 2h --tail 100 freshrss` |
+| Podman VM journal | Web access — HTTP requests to the UI and API | `podman machine ssh podman-machine-default 'journalctl --no-pager CONTAINER_NAME=freshrss --since "2 hours ago" --grep="[A-Z]+ [^[:space:]]+ HTTP/[0-9.]+"'` |
+| Podman VM journal | Server and application diagnostics — stderr, including startup notices and warnings | `podman machine ssh podman-machine-default 'journalctl --no-pager CONTAINER_NAME=freshrss PRIORITY=3 --since "2 hours ago"'` |
+| Podman VM journal | Scheduled refresh outcomes — duration and exit code | `podman machine ssh podman-machine-default 'journalctl --no-pager CONTAINER_NAME=freshrss --since "2 hours ago" --grep="^event=refresh\."'` |
+| Container | Detailed stdout from the latest scheduled refresh — overwritten each run | `podman exec freshrss tail -n 50 /var/log/freshrss-refresh.log` |
+| Container | FreshRSS application log — feed-specific warnings and errors | `podman exec freshrss tail -n 50 /var/www/FreshRSS/data/users/YOUR_USERNAME/log.txt` |
+| macOS host | VM and container startup (if the login job is installed) | `tail -n 50 ~/Library/Logs/freshrss-start.log` |
+| macOS host | Daily backup results (if the backup job is installed) | `tail -n 50 ~/Library/Logs/freshrss-backup.log` |
+| macOS host | Manual CLI outcomes — printed to stderr in the terminal, not saved to the VM journal | For example, `uv run --locked freshrss fetch` **runs a refresh** and prints its outcome. |
+
+For a feed that isn't updating, replace `YOUR_USERNAME` with your FreshRSS username and check the application log. A scheduled refresh can exit `0` even if an individual feed failed. Web and application logs can contain private URLs or request details; check before sharing them.
+
+Journal retention is set inside the VM and shared with other services. Check usage with `podman machine ssh podman-machine-default 'journalctl --disk-usage'`.
+
+## Tailnet access
 
 For reader apps on other devices, follow [Remote access and RSS clients](operations.md#remote-access-and-rss-clients). Keep the container port on loopback and run Tailscale Serve on the Mac.
